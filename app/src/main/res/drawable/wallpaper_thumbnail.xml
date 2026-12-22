@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="180dp"
+    android:height="320dp"
+    android:viewportWidth="180"
+    android:viewportHeight="320">
+    <!-- Twilight gradient backdrop -->
+    <path android:pathData="M0,0h180v320h-180z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="150"
+                android:endY="320"
+                android:startX="30"
+                android:startY="0"
+                android:type="linear">
+                <item
+                    android:color="#0B1120"
+                    android:offset="0" />
+                <item
+                    android:color="#1E3A8A"
+                    android:offset="0.45" />
+                <item
+                    android:color="#172554"
+                    android:offset="0.78" />
+                <item
+                    android:color="#090D16"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Glass clock pill silhouette -->
+    <path
+        android:fillColor="#38FFFFFF"
+        android:pathData="M42,74 L138,74 A18,18 0 0,1 156,92 L156,118 A18,18 0 0,1 138,136 L42,136 A18,18 0 0,1 24,118 L24,92 A18,18 0 0,1 42,74 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#CCFFFFFF" />
+    <!-- Foreground depth silhouette overlapping lower clock -->
+    <path
+        android:fillColor="#FF0D1424"
+        android:pathData="M0,210 C42,132 76,122 108,164 C132,196 156,158 180,188 L180,320 L0,320 Z" />
+    <path
+        android:pathData="M0,210 C42,132 76,122 108,164 C132,196 156,158 180,188"
+        android:strokeWidth="1.5"
+        android:strokeColor="#5593C5FD" />
+</vector>

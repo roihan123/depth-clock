@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Translucent glass clock ring behind foreground ridge -->
+    <path
+        android:fillColor="#40FFFFFF"
+        android:pathData="M54,28 A22,22 0 1,1 53.99,28 Z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#E6FFFFFF" />
+    <!-- Clock hands -->
+    <path
+        android:pathData="M54,50 L54,37"
+        android:strokeWidth="3"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M54,50 L63,46"
+        android:strokeWidth="2.6"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Foreground depth silhouette overlapping lower edge of clock -->
+    <path
+        android:fillColor="#FF0F172A"
+        android:pathData="M24,78 C32,62 42,57 54,61 C66,65 74,56 84,78 L84,84 L24,84 Z" />
+    <path
+        android:pathData="M24,78 C32,62 42,57 54,61 C66,65 74,56 84,78"
+        android:strokeWidth="1.6"
+        android:strokeColor="#6693C5FD"
+        android:strokeLineCap="round" />
+</vector>
