@@ -13,10 +13,12 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.annotation.ColorInt
 import com.roihan.depthclock.model.ClockEffect
+import com.roihan.depthclock.model.ClockLayout
 import com.roihan.depthclock.model.ClockSettings
 import com.roihan.depthclock.model.ClockStyle
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -77,7 +79,7 @@ object DepthClockGeometry {
         hourOfDay: Int,
         minute: Int,
         is24Hour: Boolean,
-        style: ClockStyle
+        layout: ClockLayout
     ): List<String> {
         val safeMinute = minute.coerceIn(0, 59)
         val safeHour24 = hourOfDay.coerceIn(0, 23)
@@ -86,8 +88,8 @@ object DepthClockGeometry {
             else -> mod
         }
 
-        return when (style) {
-            ClockStyle.STACKED -> {
+        return when (layout) {
+            ClockLayout.STACKED -> {
                 val hourText = if (is24Hour) {
                     String.format(Locale.US, "%02d", safeHour24)
                 } else {
@@ -96,9 +98,7 @@ object DepthClockGeometry {
                 val minuteText = String.format(Locale.US, "%02d", safeMinute)
                 listOf(hourText, minuteText)
             }
-            ClockStyle.INLINE,
-            ClockStyle.MINIMAL,
-            ClockStyle.TALL_MAGAZINE -> {
+            ClockLayout.INLINE -> {
                 val formatted = if (is24Hour) {
                     String.format(Locale.US, "%02d:%02d", safeHour24, safeMinute)
                 } else {
@@ -108,6 +108,16 @@ object DepthClockGeometry {
             }
         }
     }
+
+    fun parseHexColorOrNull(input: String): Int? {
+        val cleaned = input.trim().removePrefix("#")
+        if (cleaned.length != 6) return null
+        val rgb = cleaned.toIntOrNull(16) ?: return null
+        return (0xFF shl 24) or rgb
+    }
+
+    fun formatHexColor(@ColorInt argb: Int): String =
+        String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
 }
 
 /**
@@ -115,7 +125,7 @@ object DepthClockGeometry {
  * and the in-app Compose 9:20 phone preview.
  *
  * Layer 1 (Back): Center-cropped background image or clean default twilight gradient.
- * Layer 2 (Middle): Live clock with exact ClockStyle typography and ClockEffect rendering.
+ * Layer 2 (Middle): Vector-stretched live clock with chosen ClockStyle, ClockLayout, and ClockEffect.
  * Layer 3 (Front): Transparent foreground cutout PNG mapped to the exact Layer 1 destination rect.
  */
 class DepthClockRenderer(
@@ -147,7 +157,8 @@ class DepthClockRenderer(
         settings: ClockSettings,
         assets: RenderAssets,
         is24Hour: Boolean,
-        calendar: Calendar = Calendar.getInstance()
+        calendar: Calendar = Calendar.getInstance(),
+        showClock: Boolean = true
     ) {
         if (width <= 0 || height <= 0) return
 
@@ -157,21 +168,23 @@ class DepthClockRenderer(
         // Layer 1 (Back): Background or default twilight gradient
         drawLayer1Background(canvas, w, h, assets.background)
 
-        // Layer 2 (Middle): Live clock with chosen style and effect
-        val lines = DepthClockGeometry.formatTimeLines(
-            hourOfDay = calendar.get(Calendar.HOUR_OF_DAY),
-            minute = calendar.get(Calendar.MINUTE),
-            is24Hour = is24Hour,
-            style = settings.style
-        )
-        drawLayer2Clock(
-            canvas = canvas,
-            width = w,
-            height = h,
-            lines = lines,
-            settings = settings,
-            blurredBackdrop = assets.blurredBackdrop
-        )
+        // Layer 2 (Middle): Live clock (skipped when DisplayMode hides clock for current state)
+        if (showClock) {
+            val lines = DepthClockGeometry.formatTimeLines(
+                hourOfDay = calendar.get(Calendar.HOUR_OF_DAY),
+                minute = calendar.get(Calendar.MINUTE),
+                is24Hour = is24Hour,
+                layout = settings.layout
+            )
+            drawLayer2Clock(
+                canvas = canvas,
+                width = w,
+                height = h,
+                lines = lines,
+                settings = settings,
+                blurredBackdrop = assets.blurredBackdrop
+            )
+        }
 
         // Layer 3 (Front): Transparent foreground cutout aligned pixel-perfectly to Layer 1
         val cutout = assets.cutout
@@ -212,9 +225,6 @@ class DepthClockRenderer(
     ) {
         srcRect.set(0f, 0f, cutout.width.toFloat(), cutout.height.toFloat())
         if (hasCustomBackground) {
-            // Map the full-frame cutout onto the exact destination rect occupied by Layer 1.
-            // When cutout & background share dimensions this produces the identical matrix,
-            // and if a cutout tool exported a half-res PNG with the same framing it still locks pixel-perfectly.
             cutoutMatrix.setRectToRect(srcRect, bgDestRect, Matrix.ScaleToFit.FILL)
         } else {
             val metrics = DepthClockGeometry.computeCenterCropBounds(
@@ -242,24 +252,46 @@ class DepthClockRenderer(
             width = width,
             height = height,
             lines = lines,
-            style = settings.style,
-            sizeFactor = settings.sizeFactor,
+            settings = settings,
             typeface = typeface
         )
 
-        configureMeasurePaint(textMeasurePaint, typeface, settings.style, textSize)
+        configureMeasurePaint(textMeasurePaint, typeface, settings, textSize)
+        val centerX = width * (0.5f + settings.xOffset)
+        val anchorY = height * settings.yPosition
+
         buildCombinedGlyphPath(
             lines = lines,
-            style = settings.style,
-            centerX = width * 0.5f,
-            anchorY = height * settings.yPosition
+            settings = settings,
+            centerX = centerX,
+            anchorY = anchorY
         )
+
+        // Apply vector vertical/horizontal stretch and tilt directly on the Bezier glyph path
+        // so rim/outline stroke widths stay perfectly uniform without squashing!
+        if (abs(settings.scaleX - 1f) > 0.001f ||
+            abs(settings.scaleY - 1f) > 0.001f ||
+            abs(settings.tiltDegrees) > 0.01f
+        ) {
+            tmpMatrix.reset()
+            tmpMatrix.postScale(settings.scaleX, settings.scaleY, centerX, anchorY)
+            if (abs(settings.tiltDegrees) > 0.01f) {
+                tmpMatrix.postRotate(settings.tiltDegrees, centerX, anchorY)
+            }
+            glyphPath.transform(tmpMatrix)
+        }
 
         glyphPath.computePathBounds(glyphBounds)
         if (glyphBounds.isEmpty) return
 
         when (settings.effect) {
             ClockEffect.LIQUID_GLASS -> drawLiquidGlassEffect(
+                canvas = canvas,
+                settings = settings,
+                blurredBackdrop = blurredBackdrop,
+                textSize = textSize
+            )
+            ClockEffect.CRYSTAL_GLASS -> drawCrystalGlassEffect(
                 canvas = canvas,
                 settings = settings,
                 blurredBackdrop = blurredBackdrop,
@@ -281,6 +313,16 @@ class DepthClockRenderer(
                 blurredBackdrop = blurredBackdrop,
                 textSize = textSize
             )
+            ClockEffect.DUOTONE -> drawDuotoneEffect(
+                canvas = canvas,
+                settings = settings,
+                textSize = textSize
+            )
+            ClockEffect.NEON_GLOW -> drawNeonGlowEffect(
+                canvas = canvas,
+                settings = settings,
+                textSize = textSize
+            )
         }
     }
 
@@ -288,31 +330,42 @@ class DepthClockRenderer(
         width: Float,
         height: Float,
         lines: List<String>,
-        style: ClockStyle,
-        sizeFactor: Float,
+        settings: ClockSettings,
         typeface: Typeface
     ): Float {
-        val t = sizeFactor.coerceIn(0f, 1f)
-        val baseFraction = when (style) {
-            ClockStyle.INLINE -> lerp(0.16f, 0.31f, t)
-            ClockStyle.STACKED -> lerp(0.24f, 0.44f, t)
-            ClockStyle.MINIMAL -> lerp(0.15f, 0.28f, t)
-            ClockStyle.TALL_MAGAZINE -> lerp(0.24f, 0.46f, t)
+        val t = settings.sizeFactor.coerceIn(0f, 1f)
+        val isStacked = settings.layout == ClockLayout.STACKED
+        val baseFraction = if (isStacked) {
+            when (settings.style) {
+                ClockStyle.CONDENSED, ClockStyle.POSTER -> lerp(0.26f, 0.50f, t)
+                ClockStyle.MINIMAL -> lerp(0.22f, 0.40f, t)
+                else -> lerp(0.24f, 0.46f, t)
+            }
+        } else {
+            when (settings.style) {
+                ClockStyle.CONDENSED, ClockStyle.POSTER -> lerp(0.22f, 0.46f, t)
+                ClockStyle.MINIMAL -> lerp(0.15f, 0.29f, t)
+                ClockStyle.MONO -> lerp(0.15f, 0.28f, t)
+                ClockStyle.EDITORIAL -> lerp(0.18f, 0.34f, t)
+                else -> lerp(0.16f, 0.32f, t)
+            }
         }
 
         var textSize = width * baseFraction
-        configureMeasurePaint(textMeasurePaint, typeface, style, textSize)
+        configureMeasurePaint(textMeasurePaint, typeface, settings, textSize)
 
-        val maxAllowedWidth = width * 0.88f
-        val widestLine = lines.maxOfOrNull { textMeasurePaint.measureText(it) } ?: 0f
+        val maxAllowedWidth = width * 0.92f
+        val widestLine = (lines.maxOfOrNull { textMeasurePaint.measureText(it) } ?: 0f) * settings.scaleX
         if (widestLine > maxAllowedWidth && widestLine > 0f) {
             textSize *= (maxAllowedWidth / widestLine)
         }
 
-        val maxAllowedHeight = if (style == ClockStyle.STACKED) height * 0.52f else height * 0.34f
-        val estimatedTotalHeight = if (style == ClockStyle.STACKED) textSize * 1.72f else textSize
-        if (estimatedTotalHeight > maxAllowedHeight && estimatedTotalHeight > 0f) {
-            textSize *= (maxAllowedHeight / estimatedTotalHeight)
+        // Only clamp unstretched base height so the user's vertical stretch slider (scaleY up to 2.2x)
+        // stretches freely into dramatic tall editorial lock-screen typography.
+        val maxBaseHeight = if (isStacked) height * 0.54f else height * 0.38f
+        val estimatedBaseHeight = if (isStacked) textSize * 1.72f else textSize
+        if (estimatedBaseHeight > maxBaseHeight && estimatedBaseHeight > 0f) {
+            textSize *= (maxBaseHeight / estimatedBaseHeight)
         }
 
         return textSize.coerceAtLeast(12f)
@@ -321,7 +374,7 @@ class DepthClockRenderer(
     private fun configureMeasurePaint(
         paint: Paint,
         typeface: Typeface,
-        style: ClockStyle,
+        settings: ClockSettings,
         textSize: Float
     ) {
         paint.reset()
@@ -330,37 +383,23 @@ class DepthClockRenderer(
         paint.typeface = typeface
         paint.textSize = textSize
         paint.textAlign = Paint.Align.LEFT
-        paint.letterSpacing = when (style) {
-            ClockStyle.INLINE -> -0.03f
-            ClockStyle.STACKED -> -0.04f
-            ClockStyle.MINIMAL -> 0.045f
-            ClockStyle.TALL_MAGAZINE -> -0.015f
-        }
-        paint.textScaleX = when (style) {
-            ClockStyle.TALL_MAGAZINE -> 0.90f
-            else -> 1.0f
-        }
+        paint.letterSpacing = settings.style.baseLetterSpacing + settings.letterSpacing
+        paint.textScaleX = settings.style.baseTextScaleX
     }
 
-    /**
-     * Converts all clock lines into a single optically centered [glyphPath].
-     * Uses reference digit cap-height ("0") for stable vertical alignment so the clock
-     * never shifts vertically when digits tick from minute to minute.
-     */
     private fun buildCombinedGlyphPath(
         lines: List<String>,
-        style: ClockStyle,
+        settings: ClockSettings,
         centerX: Float,
         anchorY: Float
     ) {
         glyphPath.reset()
 
-        // Measure reference digit cap-height for vertical stability across digit transitions.
         linePath.reset()
         textMeasurePaint.getTextPath("0", 0, 1, 0f, 0f, linePath)
         linePath.computePathBounds(capBounds)
         val capHeight = if (capBounds.height() > 0f) capBounds.height() else textMeasurePaint.textSize * 0.72f
-        val capTop = capBounds.top // negative offset from baseline
+        val capTop = capBounds.top
 
         if (lines.size == 1) {
             val text = lines[0]
@@ -374,7 +413,7 @@ class DepthClockRenderer(
             linePath.transform(tmpMatrix)
             glyphPath.addPath(linePath)
         } else {
-            val lineGap = capHeight * if (style == ClockStyle.STACKED) 0.14f else 0.18f
+            val lineGap = capHeight * if (settings.style == ClockStyle.POSTER || settings.style == ClockStyle.CONDENSED) 0.11f else 0.14f
             val totalHeight = capHeight * lines.size + lineGap * (lines.size - 1)
             val blockTop = anchorY - totalHeight * 0.5f
 
@@ -394,6 +433,48 @@ class DepthClockRenderer(
         glyphPath.fillType = Path.FillType.WINDING
     }
 
+    private fun drawAmbientShadow(
+        canvas: Canvas,
+        textSize: Float,
+        shadowDepth: Float,
+        alphaScale: Float = 1f
+    ) {
+        if (shadowDepth <= 0.01f) return
+        shadowPaint.reset()
+        shadowPaint.isAntiAlias = true
+        shadowPaint.style = Paint.Style.FILL
+        shadowPaint.color = Color.argb(1, 0, 0, 0)
+        val shadowRadius = (textSize * lerp(0.03f, 0.12f, shadowDepth)).coerceIn(3f, 44f)
+        val shadowDy = (textSize * lerp(0.01f, 0.045f, shadowDepth)).coerceIn(1.5f, 18f)
+        shadowPaint.setShadowLayer(
+            shadowRadius,
+            0f,
+            shadowDy,
+            Color.argb((lerp(24f, 128f, shadowDepth) * alphaScale).roundToInt().coerceIn(0, 255), 5, 10, 24)
+        )
+        canvas.drawPath(glyphPath, shadowPaint)
+    }
+
+    private fun drawClippedBackdropRefraction(
+        canvas: Canvas,
+        blurredBackdrop: Bitmap?,
+        refractionScale: Float,
+        alpha: Int
+    ) {
+        if (blurredBackdrop == null || blurredBackdrop.isRecycled) return
+        srcRect.set(0f, 0f, blurredBackdrop.width.toFloat(), blurredBackdrop.height.toFloat())
+        blurMatrix.setRectToRect(srcRect, bgDestRect, Matrix.ScaleToFit.FILL)
+        blurMatrix.postScale(
+            refractionScale,
+            refractionScale,
+            glyphBounds.centerX(),
+            glyphBounds.centerY()
+        )
+        bitmapPaint.alpha = alpha.coerceIn(0, 255)
+        canvas.drawBitmap(blurredBackdrop, blurMatrix, bitmapPaint)
+        bitmapPaint.alpha = 255
+    }
+
     private fun drawLiquidGlassEffect(
         canvas: Canvas,
         settings: ClockSettings,
@@ -401,57 +482,33 @@ class DepthClockRenderer(
         textSize: Float
     ) {
         val intensity = settings.intensity.coerceIn(0.15f, 1.0f)
+        val rim = settings.strokeStrength.coerceIn(0.0f, 1.0f)
         val baseColor = settings.colorArgb
         val isDarkSwatch = isDarkColor(baseColor)
 
-        // 1. Soft ambient depth shadow behind glyphs for separation over bright skies
-        shadowPaint.reset()
-        shadowPaint.isAntiAlias = true
-        shadowPaint.style = Paint.Style.FILL
-        shadowPaint.color = Color.argb(1, 0, 0, 0)
-        val shadowRadius = (textSize * 0.085f).coerceIn(4f, 34f)
-        val shadowDy = (textSize * 0.032f).coerceIn(2f, 14f)
-        shadowPaint.setShadowLayer(
-            shadowRadius,
-            0f,
-            shadowDy,
-            Color.argb((lerp(42f, 96f, intensity)).roundToInt(), 5, 10, 24)
-        )
-        canvas.drawPath(glyphPath, shadowPaint)
+        drawAmbientShadow(canvas, textSize, settings.shadowDepth, alphaScale = lerp(0.55f, 1f, intensity))
 
-        // 2. Clipped refracted frosted backdrop + internal frost & specular sheen
         val saveCount = canvas.save()
         canvas.clipPath(glyphPath)
 
-        if (blurredBackdrop != null && !blurredBackdrop.isRecycled) {
-            srcRect.set(0f, 0f, blurredBackdrop.width.toFloat(), blurredBackdrop.height.toFloat())
-            blurMatrix.setRectToRect(srcRect, bgDestRect, Matrix.ScaleToFit.FILL)
-            // Subtle curved-glass magnification centered on the clock body
-            val refractionScale = lerp(1.015f, 1.055f, intensity)
-            blurMatrix.postScale(
-                refractionScale,
-                refractionScale,
-                glyphBounds.centerX(),
-                glyphBounds.centerY()
-            )
-            bitmapPaint.alpha = (lerp(175f, 248f, intensity)).roundToInt()
-            canvas.drawBitmap(blurredBackdrop, blurMatrix, bitmapPaint)
-            bitmapPaint.alpha = 255
-        }
+        drawClippedBackdropRefraction(
+            canvas = canvas,
+            blurredBackdrop = blurredBackdrop,
+            refractionScale = lerp(1.015f, 1.055f, intensity),
+            alpha = lerp(175f, 248f, intensity).roundToInt()
+        )
 
-        // Translucent tinted frosted glass body fill
         fillPaint.reset()
         fillPaint.isAntiAlias = true
         fillPaint.style = Paint.Style.FILL
         val bodyAlpha = if (isDarkSwatch) {
             lerp(55f, 140f, intensity)
         } else {
-            lerp(34f, 94f, intensity)
+            lerp(32f, 94f, intensity)
         }.roundToInt()
         fillPaint.color = withAlpha(baseColor, bodyAlpha)
         canvas.drawPath(glyphPath, fillPaint)
 
-        // Curved specular sheen gradient (bright top-left catchlight -> translucent core -> subtle bottom bounce)
         sheenPaint.reset()
         sheenPaint.isAntiAlias = true
         sheenPaint.style = Paint.Style.FILL
@@ -477,39 +534,115 @@ class DepthClockRenderer(
         )
         canvas.drawPath(glyphPath, sheenPaint)
 
-        // Subtle soft inner frost edge glow (clipped inside glyph)
-        strokePaint.reset()
-        strokePaint.isAntiAlias = true
-        strokePaint.style = Paint.Style.STROKE
-        strokePaint.strokeJoin = Paint.Join.ROUND
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.strokeWidth = (textSize * 0.036f).coerceIn(2.0f, 11f)
-        strokePaint.color = Color.argb(lerp(24f, 64f, intensity).roundToInt(), 255, 255, 255)
-        canvas.drawPath(glyphPath, strokePaint)
+        if (rim > 0.02f) {
+            strokePaint.reset()
+            strokePaint.isAntiAlias = true
+            strokePaint.style = Paint.Style.STROKE
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            strokePaint.strokeWidth = (textSize * lerp(0.018f, 0.052f, rim)).coerceIn(1.5f, 14f)
+            strokePaint.color = Color.argb(lerp(18f, 72f, intensity * rim).roundToInt(), 255, 255, 255)
+            canvas.drawPath(glyphPath, strokePaint)
+        }
 
         canvas.restoreToCount(saveCount)
 
-        // 3. Crisp outer specular glass rim highlight
+        if (rim > 0.02f) {
+            strokePaint.reset()
+            strokePaint.isAntiAlias = true
+            strokePaint.style = Paint.Style.STROKE
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            strokePaint.strokeWidth = (textSize * lerp(0.008f, 0.024f, rim)).coerceIn(1.0f, 6.2f)
+            val rimHighlight = if (isDarkSwatch) {
+                Color.argb(lerp(70f, 205f, intensity * lerp(0.45f, 1f, rim)).roundToInt(), 240, 245, 255)
+            } else {
+                Color.argb(lerp(100f, 248f, intensity * lerp(0.45f, 1f, rim)).roundToInt(), 255, 255, 255)
+            }
+            val rimMid = withAlpha(baseColor, lerp(30f, 118f, intensity * rim).roundToInt())
+            val rimBottom = Color.argb(lerp(56f, 180f, intensity * rim).roundToInt(), 255, 255, 255)
+            strokePaint.shader = LinearGradient(
+                glyphBounds.left,
+                glyphBounds.top,
+                glyphBounds.right * 0.35f + glyphBounds.left * 0.65f,
+                glyphBounds.bottom,
+                intArrayOf(rimHighlight, rimMid, rimBottom),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(glyphPath, strokePaint)
+        }
+    }
+
+    private fun drawCrystalGlassEffect(
+        canvas: Canvas,
+        settings: ClockSettings,
+        blurredBackdrop: Bitmap?,
+        textSize: Float
+    ) {
+        val intensity = settings.intensity.coerceIn(0.15f, 1.0f)
+        val rim = settings.strokeStrength.coerceIn(0.0f, 1.0f)
+        val baseColor = settings.colorArgb
+
+        drawAmbientShadow(canvas, textSize, settings.shadowDepth, alphaScale = 0.65f)
+
+        val saveCount = canvas.save()
+        canvas.clipPath(glyphPath)
+
+        // Stronger curved lens magnification with crisper transparency
+        drawClippedBackdropRefraction(
+            canvas = canvas,
+            blurredBackdrop = blurredBackdrop,
+            refractionScale = lerp(1.04f, 1.10f, intensity),
+            alpha = lerp(110f, 185f, intensity).roundToInt()
+        )
+
+        // Ultra-light translucent crystal tint
+        fillPaint.reset()
+        fillPaint.isAntiAlias = true
+        fillPaint.style = Paint.Style.FILL
+        fillPaint.color = withAlpha(baseColor, lerp(14f, 44f, intensity).roundToInt())
+        canvas.drawPath(glyphPath, fillPaint)
+
+        // Sharp diagonal specular catchlight band across upper third
+        sheenPaint.reset()
+        sheenPaint.isAntiAlias = true
+        sheenPaint.style = Paint.Style.FILL
+        sheenPaint.shader = LinearGradient(
+            glyphBounds.left,
+            glyphBounds.top,
+            glyphBounds.right * 0.55f + glyphBounds.left * 0.45f,
+            glyphBounds.top + glyphBounds.height() * 0.55f,
+            intArrayOf(
+                Color.argb(lerp(85f, 175f, intensity).roundToInt(), 255, 255, 255),
+                Color.argb(lerp(18f, 45f, intensity).roundToInt(), 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ),
+            floatArrayOf(0f, 0.35f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(glyphPath, sheenPaint)
+
+        canvas.restoreToCount(saveCount)
+
+        // Razor-crisp bright specular edge highlight
         strokePaint.reset()
         strokePaint.isAntiAlias = true
         strokePaint.style = Paint.Style.STROKE
         strokePaint.strokeJoin = Paint.Join.ROUND
         strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.strokeWidth = (textSize * 0.014f).coerceIn(1.25f, 4.4f)
-        val rimHighlight = if (isDarkSwatch) {
-            Color.argb(lerp(95f, 185f, intensity).roundToInt(), 240, 245, 255)
-        } else {
-            Color.argb(lerp(130f, 238f, intensity).roundToInt(), 255, 255, 255)
-        }
-        val rimMid = withAlpha(baseColor, lerp(42f, 108f, intensity).roundToInt())
-        val rimBottom = Color.argb(lerp(72f, 165f, intensity).roundToInt(), 255, 255, 255)
+        strokePaint.strokeWidth = (textSize * lerp(0.010f, 0.028f, max(rim, 0.2f))).coerceIn(1.3f, 7.2f)
         strokePaint.shader = LinearGradient(
             glyphBounds.left,
             glyphBounds.top,
-            glyphBounds.right * 0.35f + glyphBounds.left * 0.65f,
+            glyphBounds.right,
             glyphBounds.bottom,
-            intArrayOf(rimHighlight, rimMid, rimBottom),
-            floatArrayOf(0f, 0.55f, 1f),
+            intArrayOf(
+                Color.argb(lerp(165f, 255f, intensity).roundToInt(), 255, 255, 255),
+                withAlpha(blendTowardWhite(baseColor, 0.4f), lerp(65f, 145f, intensity).roundToInt()),
+                Color.argb(lerp(130f, 235f, intensity).roundToInt(), 255, 255, 255)
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawPath(glyphPath, strokePaint)
@@ -525,15 +658,33 @@ class DepthClockRenderer(
         fillPaint.isAntiAlias = true
         fillPaint.style = Paint.Style.FILL
         fillPaint.color = withAlpha(settings.colorArgb, alpha)
-        val shadowRadius = (textSize * 0.055f).coerceIn(3f, 22f)
-        val shadowDy = (textSize * 0.022f).coerceIn(1.5f, 10f)
-        fillPaint.setShadowLayer(
-            shadowRadius,
-            0f,
-            shadowDy,
-            Color.argb((alpha * 0.30f).roundToInt(), 0, 0, 0)
-        )
+        if (settings.shadowDepth > 0.01f) {
+            val shadowRadius = (textSize * lerp(0.02f, 0.09f, settings.shadowDepth)).coerceIn(2f, 34f)
+            val shadowDy = (textSize * lerp(0.008f, 0.036f, settings.shadowDepth)).coerceIn(1f, 14f)
+            fillPaint.setShadowLayer(
+                shadowRadius,
+                0f,
+                shadowDy,
+                Color.argb((alpha * lerp(0.12f, 0.48f, settings.shadowDepth)).roundToInt(), 0, 0, 0)
+            )
+        }
         canvas.drawPath(glyphPath, fillPaint)
+
+        // Optional subtle crisp bevel edge when Edge slider > 0
+        if (settings.strokeStrength > 0.05f) {
+            strokePaint.reset()
+            strokePaint.isAntiAlias = true
+            strokePaint.style = Paint.Style.STROKE
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            strokePaint.strokeWidth = (textSize * lerp(0.006f, 0.018f, settings.strokeStrength)).coerceIn(1f, 5f)
+            strokePaint.color = Color.argb(
+                (alpha * lerp(0.08f, 0.36f, settings.strokeStrength)).roundToInt(),
+                255,
+                255,
+                255
+            )
+            canvas.drawPath(glyphPath, strokePaint)
+        }
     }
 
     private fun drawOutlineEffect(
@@ -542,13 +693,13 @@ class DepthClockRenderer(
         textSize: Float
     ) {
         val intensity = settings.intensity.coerceIn(0.15f, 1.0f)
+        val strokeFactor = settings.strokeStrength.coerceIn(0.0f, 1.0f)
         val alpha = (intensity * 255f).roundToInt()
 
-        // Delicate inner breath of color keeps large hollow numerals cohesive
         fillPaint.reset()
         fillPaint.isAntiAlias = true
         fillPaint.style = Paint.Style.FILL
-        fillPaint.color = withAlpha(settings.colorArgb, (intensity * 22f).roundToInt())
+        fillPaint.color = withAlpha(settings.colorArgb, (intensity * 20f).roundToInt())
         canvas.drawPath(glyphPath, fillPaint)
 
         strokePaint.reset()
@@ -556,20 +707,16 @@ class DepthClockRenderer(
         strokePaint.style = Paint.Style.STROKE
         strokePaint.strokeJoin = Paint.Join.ROUND
         strokePaint.strokeCap = Paint.Cap.ROUND
-        val strokeScale = when (settings.style) {
-            ClockStyle.MINIMAL -> 0.020f
-            ClockStyle.TALL_MAGAZINE -> 0.024f
-            else -> 0.028f
-        }
-        strokePaint.strokeWidth = (textSize * strokeScale).coerceIn(1.8f, 9.5f)
+        strokePaint.strokeWidth = (textSize * lerp(0.011f, 0.054f, strokeFactor)).coerceIn(1.5f, 16f)
         strokePaint.color = withAlpha(settings.colorArgb, alpha)
-        val glowRadius = (textSize * 0.045f).coerceIn(2f, 16f)
-        strokePaint.setShadowLayer(
-            glowRadius,
-            0f,
-            (textSize * 0.015f).coerceIn(1f, 6f),
-            Color.argb((alpha * 0.35f).roundToInt(), 0, 0, 0)
-        )
+        if (settings.shadowDepth > 0.01f) {
+            strokePaint.setShadowLayer(
+                (textSize * lerp(0.02f, 0.075f, settings.shadowDepth)).coerceIn(2f, 24f),
+                0f,
+                (textSize * lerp(0.008f, 0.025f, settings.shadowDepth)).coerceIn(1f, 9f),
+                Color.argb((alpha * lerp(0.15f, 0.50f, settings.shadowDepth)).roundToInt(), 0, 0, 0)
+            )
+        }
         canvas.drawPath(glyphPath, strokePaint)
     }
 
@@ -580,39 +727,20 @@ class DepthClockRenderer(
         textSize: Float
     ) {
         val intensity = settings.intensity.coerceIn(0.15f, 1.0f)
+        val rim = settings.strokeStrength.coerceIn(0.0f, 1.0f)
         val baseColor = settings.colorArgb
 
-        // 1. Soft depth shadow
-        shadowPaint.reset()
-        shadowPaint.isAntiAlias = true
-        shadowPaint.style = Paint.Style.FILL
-        shadowPaint.color = Color.argb(1, 0, 0, 0)
-        shadowPaint.setShadowLayer(
-            (textSize * 0.08f).coerceIn(4f, 30f),
-            0f,
-            (textSize * 0.03f).coerceIn(2f, 12f),
-            Color.argb(lerp(45f, 92f, intensity).roundToInt(), 5, 12, 28)
-        )
-        canvas.drawPath(glyphPath, shadowPaint)
+        drawAmbientShadow(canvas, textSize, settings.shadowDepth, alphaScale = lerp(0.55f, 1f, intensity))
 
-        // 2. Clipped soft backdrop bleed-through + smooth vertical liquid gradient + sheen
         val saveCount = canvas.save()
         canvas.clipPath(glyphPath)
 
-        if (blurredBackdrop != null && !blurredBackdrop.isRecycled) {
-            srcRect.set(0f, 0f, blurredBackdrop.width.toFloat(), blurredBackdrop.height.toFloat())
-            blurMatrix.setRectToRect(srcRect, bgDestRect, Matrix.ScaleToFit.FILL)
-            val refractionScale = lerp(1.01f, 1.04f, intensity)
-            blurMatrix.postScale(
-                refractionScale,
-                refractionScale,
-                glyphBounds.centerX(),
-                glyphBounds.centerY()
-            )
-            bitmapPaint.alpha = lerp(130f, 200f, intensity).roundToInt()
-            canvas.drawBitmap(blurredBackdrop, blurMatrix, bitmapPaint)
-            bitmapPaint.alpha = 255
-        }
+        drawClippedBackdropRefraction(
+            canvas = canvas,
+            blurredBackdrop = blurredBackdrop,
+            refractionScale = lerp(1.01f, 1.045f, intensity),
+            alpha = lerp(130f, 200f, intensity).roundToInt()
+        )
 
         val topColor = withAlpha(
             blendTowardWhite(baseColor, 0.55f),
@@ -641,7 +769,6 @@ class DepthClockRenderer(
         )
         canvas.drawPath(glyphPath, fillPaint)
 
-        // Glass sheen overlay on upper half
         sheenPaint.reset()
         sheenPaint.isAntiAlias = true
         sheenPaint.style = Paint.Style.FILL
@@ -661,32 +788,133 @@ class DepthClockRenderer(
 
         canvas.restoreToCount(saveCount)
 
-        // 3. Delicate top-lit specular rim
-        strokePaint.reset()
-        strokePaint.isAntiAlias = true
-        strokePaint.style = Paint.Style.STROKE
-        strokePaint.strokeJoin = Paint.Join.ROUND
-        strokePaint.strokeWidth = (textSize * 0.012f).coerceIn(1.1f, 3.8f)
-        strokePaint.shader = LinearGradient(
+        if (rim > 0.02f) {
+            strokePaint.reset()
+            strokePaint.isAntiAlias = true
+            strokePaint.style = Paint.Style.STROKE
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            strokePaint.strokeWidth = (textSize * lerp(0.008f, 0.022f, rim)).coerceIn(1.0f, 5.5f)
+            strokePaint.shader = LinearGradient(
+                glyphBounds.centerX(),
+                glyphBounds.top,
+                glyphBounds.centerX(),
+                glyphBounds.bottom,
+                intArrayOf(
+                    Color.argb(lerp(90f, 228f, intensity * lerp(0.45f, 1f, rim)).roundToInt(), 255, 255, 255),
+                    withAlpha(baseColor, lerp(25f, 88f, intensity * rim).roundToInt())
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(glyphPath, strokePaint)
+        }
+    }
+
+    private fun drawDuotoneEffect(
+        canvas: Canvas,
+        settings: ClockSettings,
+        textSize: Float
+    ) {
+        val intensity = settings.intensity.coerceIn(0.15f, 1.0f)
+        val rim = settings.strokeStrength.coerceIn(0.0f, 1.0f)
+        val alpha = (intensity * 255f).roundToInt()
+
+        drawAmbientShadow(canvas, textSize, settings.shadowDepth, alphaScale = intensity)
+
+        val saveCount = canvas.save()
+        canvas.clipPath(glyphPath)
+
+        fillPaint.reset()
+        fillPaint.isAntiAlias = true
+        fillPaint.style = Paint.Style.FILL
+        fillPaint.shader = LinearGradient(
             glyphBounds.centerX(),
             glyphBounds.top,
             glyphBounds.centerX(),
             glyphBounds.bottom,
             intArrayOf(
-                Color.argb(lerp(110f, 220f, intensity).roundToInt(), 255, 255, 255),
-                withAlpha(baseColor, lerp(30f, 80f, intensity).roundToInt())
+                withAlpha(settings.colorArgb, alpha),
+                withAlpha(settings.secondaryColorArgb, alpha)
             ),
             null,
             Shader.TileMode.CLAMP
         )
-        canvas.drawPath(glyphPath, strokePaint)
+        canvas.drawPath(glyphPath, fillPaint)
+
+        // Subtle satin sheen across top edge
+        sheenPaint.reset()
+        sheenPaint.isAntiAlias = true
+        sheenPaint.style = Paint.Style.FILL
+        sheenPaint.shader = LinearGradient(
+            glyphBounds.left,
+            glyphBounds.top,
+            glyphBounds.left,
+            glyphBounds.top + glyphBounds.height() * 0.45f,
+            intArrayOf(
+                Color.argb((alpha * 0.22f).roundToInt(), 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(glyphPath, sheenPaint)
+        canvas.restoreToCount(saveCount)
+
+        if (rim > 0.02f) {
+            strokePaint.reset()
+            strokePaint.isAntiAlias = true
+            strokePaint.style = Paint.Style.STROKE
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            strokePaint.strokeWidth = (textSize * lerp(0.008f, 0.022f, rim)).coerceIn(1.0f, 5.5f)
+            strokePaint.color = Color.argb((alpha * lerp(0.15f, 0.65f, rim)).roundToInt(), 255, 255, 255)
+            canvas.drawPath(glyphPath, strokePaint)
+        }
+    }
+
+    private fun drawNeonGlowEffect(
+        canvas: Canvas,
+        settings: ClockSettings,
+        textSize: Float
+    ) {
+        val intensity = settings.intensity.coerceIn(0.15f, 1.0f)
+        val glowSpread = settings.strokeStrength.coerceIn(0.0f, 1.0f)
+        val baseColor = settings.colorArgb
+
+        // Optional subtle dark separation backing if Shadow > 0
+        if (settings.shadowDepth > 0.01f) {
+            drawAmbientShadow(canvas, textSize, settings.shadowDepth * 0.7f, alphaScale = 0.8f)
+        }
+
+        // Outer wide colored halo
+        shadowPaint.reset()
+        shadowPaint.isAntiAlias = true
+        shadowPaint.style = Paint.Style.STROKE
+        shadowPaint.strokeJoin = Paint.Join.ROUND
+        shadowPaint.strokeWidth = (textSize * lerp(0.016f, 0.036f, glowSpread)).coerceIn(2f, 12f)
+        shadowPaint.color = withAlpha(baseColor, (intensity * 190f).roundToInt())
+        shadowPaint.setShadowLayer(
+            (textSize * lerp(0.06f, 0.22f, glowSpread)).coerceIn(6f, 68f),
+            0f,
+            0f,
+            withAlpha(baseColor, (intensity * 230f).roundToInt())
+        )
+        canvas.drawPath(glyphPath, shadowPaint)
+
+        // Bright luminous inner fill core
+        fillPaint.reset()
+        fillPaint.isAntiAlias = true
+        fillPaint.style = Paint.Style.FILL
+        fillPaint.color = withAlpha(blendTowardWhite(baseColor, 0.68f), (intensity * 245f).roundToInt())
+        fillPaint.setShadowLayer(
+            (textSize * lerp(0.025f, 0.09f, glowSpread)).coerceIn(3f, 30f),
+            0f,
+            0f,
+            withAlpha(baseColor, (intensity * 255f).roundToInt())
+        )
+        canvas.drawPath(glyphPath, fillPaint)
     }
 
     companion object {
-        /**
-         * Clean twilight slate-cobalt default background so first launch looks refined
-         * and immediately showcases the Liquid Glass clock.
-         */
         fun drawDefaultGradient(canvas: Canvas, width: Float, height: Float) {
             val basePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
             basePaint.shader = LinearGradient(
@@ -706,7 +934,6 @@ class DepthClockRenderer(
             )
             canvas.drawRect(0f, 0f, width, height, basePaint)
 
-            // Soft atmospheric glacier glow behind upper-middle region so glass refraction is visible
             val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
             val radius = max(width, height) * 0.58f
             glowPaint.shader = RadialGradient(
@@ -723,7 +950,6 @@ class DepthClockRenderer(
             )
             canvas.drawRect(0f, 0f, width, height, glowPaint)
 
-            // Subtle lower cool-horizon depth glow
             val lowerGlow = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
             lowerGlow.shader = RadialGradient(
                 width * 0.22f,
@@ -748,8 +974,13 @@ class DepthClockRenderer(
             return blurred
         }
 
-        fun blurRadiusForIntensity(intensity: Float): Int =
-            lerp(4f, 16f, intensity.coerceIn(0.15f, 1.0f)).roundToInt()
+        fun blurRadiusForIntensity(intensity: Float, effect: ClockEffect = ClockEffect.LIQUID_GLASS): Int {
+            val base = lerp(4f, 16f, intensity.coerceIn(0.15f, 1.0f))
+            return when (effect) {
+                ClockEffect.CRYSTAL_GLASS -> (base * 0.55f).roundToInt().coerceAtLeast(2)
+                else -> base.roundToInt()
+            }
+        }
 
         private fun lerp(start: Float, end: Float, fraction: Float): Float =
             start + (end - start) * fraction

@@ -3,8 +3,11 @@
 A minimal native Android Live Wallpaper app built with Kotlin, Jetpack Compose, and Material 3 for creating depth-effect and liquid-glass lock screen clocks.
 
 - **Depth layering** — renders a center-cropped background, a live clock, and an optional transparent foreground cutout PNG aligned on the same transform matrix.
-- **Liquid Glass & clock effects** — Liquid Glass (clipped frosted backdrop refraction, specular sheen, and rim highlight), Solid, Outline, and Gradient Liquid.
-- **Four clock styles** — Inline, Stacked, Minimal, and Tall Magazine using bundled open-source display typefaces (`Inter`, `Space Grotesk`, `Barlow Condensed`).
+- **8 typefaces × Inline & Stacked layouts** — Modern (`Inter`), Geometric (`Space Grotesk`), Minimal (`Inter Light`), Tall (`Barlow Condensed`), Poster (`Bebas Neue`), Editorial (`DM Serif Display`), Mono (`Space Mono`), and Soft (`Poppins`).
+- **7 visual finishes** — Liquid Glass, Crystal Glass, Solid, Outline, Gradient Liquid, Duotone (two custom colors), and Neon Glow, with tunable Rim/Stroke and Shadow controls.
+- **Full shape & stretch controls** — vertical Height stretch (up to `2.20×`), horizontal Width stretch, letter Spacing, X/Y Position, and Tilt angle with uniform vector rim strokes.
+- **Any-color picker** — preset swatches plus a full-spectrum HSV color picker & `#HEX` input.
+- **Lock/Home visibility mode** — choose `Both`, `Lock`, or `Home` to avoid overlapping system clocks when desired.
 - **Zero extra permissions** — uses Android's built-in Photo Picker (`PickVisualMedia`) and copies assets to private app storage. Only declares `android.permission.BIND_WALLPAPER` on the wallpaper service.
 - **No ads, no paywalls, no accounts, no network access.**
 
@@ -24,12 +27,16 @@ A minimal native Android Live Wallpaper app built with Kotlin, Jetpack Compose, 
 ## How to Use
 
 1. Open **Depth Clock**.
-2. Tap **Background** to pick a photo from Android's Photo Picker (or keep the default twilight gradient).
-3. *(Optional)* Tap **Cutout** and select a full-frame transparent PNG of your foreground subject so it sits cleanly in front of the clock.
-4. Pick a **Clock Style**, **Effect**, **Size**, **Position**, **Glass / Opacity**, and **Color** while watching the live 9:20 preview.
-5. Tap **Apply** to open the system live wallpaper picker and set it as your wallpaper.
+2. In **Layers**, tap **Background** to pick a photo (or keep the default twilight gradient) and optionally tap **Cutout** for a full-frame transparent PNG of your foreground subject.
+3. Customize typography in **Style**, visual finish & any RGB color in **Effect**, and vertical Height stretch / Width / Spacing / Position / Tilt in **Shape**.
+4. Tap **Apply** to open the system live wallpaper picker and set Depth Clock as your wallpaper.
 
-> **Note for Xiaomi / HyperOS users:** If HyperOS only applies the live wallpaper to the Home screen via the direct picker, open **Settings → Wallpaper → Live Wallpapers → Depth Clock** to apply it to both Home and Lock screen, and set Battery Saver to **No restrictions** so the wallpaper persists across reboots.
+### Hiding the Default Lock Screen Clock (HyperOS / Android)
+
+Android renders the system lock screen clock above all live wallpapers, so no zero-permission app can remove it automatically. To avoid seeing two clocks on the lock screen:
+
+- **Option A (Xiaomi / HyperOS — keep Depth Clock on Lock Screen):** Open the **Themes** app, search for a blank or transparent lock screen clock theme (e.g., *"Transparent clock"* / *"No clock"*), and apply it **only to Lock Style** (`My Account → Customize theme → Lock style`) while keeping **Depth Clock** as your Live Wallpaper. Alternatively, long-press the lock screen → **Customize** to pick the smallest minimal system clock style.
+- **Option B (Instant toggle inside Depth Clock):** In the **Layers** tab, switch **Display Clock On** to **Home** so the lock screen displays only your clean photo + the native system clock, while Depth Clock appears cleanly on your Home screen (or set to **Lock** once the native lock clock is hidden).
 
 ## Build from Source
 
@@ -55,9 +62,7 @@ Run unit tests with:
 
 ## Bundled Fonts
 
-- **Inter** (SIL Open Font License 1.1) — Inline & Minimal styles
-- **Space Grotesk** (SIL Open Font License 1.1) — Stacked style
-- **Barlow Condensed** (SIL Open Font License 1.1) — Tall Magazine style
+All bundled fonts in `app/src/main/assets/fonts/` are licensed under the **SIL Open Font License 1.1** (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## License
 

@@ -36,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,38 +47,60 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roihan.depthclock.model.ClockColorPresets
 import com.roihan.depthclock.model.ClockEffect
+import com.roihan.depthclock.model.ClockLayout
 import com.roihan.depthclock.model.ClockSettings
 import com.roihan.depthclock.model.ClockStyle
 import com.roihan.depthclock.model.ColorSwatch
+import com.roihan.depthclock.model.DisplayMode
+import com.roihan.depthclock.render.ClockTypefaces
 import com.roihan.depthclock.render.DepthClockRenderer
 import com.roihan.depthclock.render.RenderAssets
 import com.roihan.depthclock.ui.icons.AppIcons
 import java.util.Calendar
+import java.util.Locale
 import kotlin.math.roundToInt
+
+private enum class EditorTab(val label: String) {
+    LAYERS("Layers"),
+    STYLE("Style"),
+    EFFECT("Effect"),
+    SHAPE("Shape")
+}
+
+private enum class ColorSlot(val label: String) {
+    PRIMARY("Top"),
+    SECONDARY("Bottom")
+}
 
 enum class InfoTopic(val title: String, val body: String) {
     CUTOUT(
         title = "Cutout",
         body = "Optional transparent PNG of your foreground subject. Export it at the same full frame as your background photo so it aligns pixel-perfectly in front of the clock."
     ),
+    DISPLAY_MODE(
+        title = "Avoid Double Lock Clocks",
+        body = "Android draws the system lock screen clock above all live wallpapers, so third-party apps cannot delete it directly.\n\n• On HyperOS / Xiaomi: open Themes → search a blank/transparent Lock Style (or long-press the lock screen → Customize to minimize the default clock), then keep Display set to Both or Lock.\n• Or set Display to Home to hide Depth Clock while locked so you never see two clocks at once."
+    ),
     EFFECT(
         title = "Effect",
-        body = "Liquid Glass refracts a frosted blur of your background inside the digits with a specular rim. Solid, Outline, and Gradient offer cleaner or bolder alternatives."
+        body = "Liquid and Crystal refract a frosted blur of your background inside the digits. Gradient and Duotone blend smooth vertical tones; Glow adds a luminous halo."
     ),
-    GLASS_INTENSITY(
-        title = "Glass",
-        body = "Controls the frost blur depth, tint opacity, and specular edge strength of the liquid glass clock."
+    SHAPE(
+        title = "Shape & Vertical Stretch",
+        body = "Stretch Height up to 2.20× for tall editorial lock-screen numerals behind portraits, or fine-tune Width, Spacing, Position, and Tilt. Strokes and glass rims stay crisp at every stretch."
     )
 }
 
@@ -87,21 +110,39 @@ fun DepthClockEditorScreen(
     settings: ClockSettings,
     assets: RenderAssets,
     renderer: DepthClockRenderer,
+    typefaces: ClockTypefaces,
     is24Hour: Boolean,
     timeTickMillis: Long,
     onPickBackground: () -> Unit,
     onClearBackground: () -> Unit,
     onPickCutout: () -> Unit,
     onClearCutout: () -> Unit,
+    onDisplayModeSelected: (DisplayMode) -> Unit,
     onStyleSelected: (ClockStyle) -> Unit,
+    onLayoutSelected: (ClockLayout) -> Unit,
     onEffectSelected: (ClockEffect) -> Unit,
     onSizeChanged: (Float) -> Unit,
+    onScaleYChanged: (Float) -> Unit,
+    onScaleXChanged: (Float) -> Unit,
+    onLetterSpacingChanged: (Float) -> Unit,
     onYPositionChanged: (Float) -> Unit,
+    onXOffsetChanged: (Float) -> Unit,
+    onTiltChanged: (Float) -> Unit,
+    onResetShape: () -> Unit,
     onIntensityChanged: (Float) -> Unit,
+    onStrokeStrengthChanged: (Float) -> Unit,
+    onShadowDepthChanged: (Float) -> Unit,
     onColorSelected: (Int) -> Unit,
+    onSecondaryColorSelected: (Int) -> Unit,
     onApplyWallpaper: () -> Unit
 ) {
+    var activeTab by remember { mutableStateOf(EditorTab.LAYERS) }
     var activeInfoTopic by remember { mutableStateOf<InfoTopic?>(null) }
+    var activeColorSlot by remember { mutableStateOf(ColorSlot.PRIMARY) }
+    var showColorPickerSheet by remember { mutableStateOf(false) }
+
+    val editingSecondary = settings.effect.usesSecondaryColor && activeColorSlot == ColorSlot.SECONDARY
+    val activeColorArgb = if (editingSecondary) settings.secondaryColorArgb else settings.colorArgb
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -113,11 +154,11 @@ fun DepthClockEditorScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Top: Live 9:20 phone preview (matches Redmi Note 14 5G aspect ratio)
+            // Top: Live 9:20 phone preview
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.46f)
+                    .weight(0.45f)
                     .padding(top = 12.dp, bottom = 12.dp, start = 20.dp, end = 20.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -130,115 +171,88 @@ fun DepthClockEditorScreen(
                 )
             }
 
-            // Bottom: Compact controls panel with tonal separation & generous whitespace
+            // Bottom: Compact 4-tab editor dock + Apply CTA
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.54f),
+                    .weight(0.55f),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 color = MaterialTheme.colorScheme.surface
             ) {
-                Column(
-                    modifier = Modifier.fillMaxSize()
-                ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Clean borderless 4-tab bar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp)
+                    ) {
+                        SegmentedPillRow(
+                            items = EditorTab.entries,
+                            selected = activeTab,
+                            labelFor = { it.label },
+                            onSelect = { activeTab = it }
+                        )
+                    }
+
+                    // Active tab content
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // 1. Media triggers: Background & Cutout
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            MediaPickerTile(
-                                modifier = Modifier.weight(1f),
-                                label = "Background",
-                                icon = AppIcons.Photo,
-                                isActive = settings.hasBackground,
-                                onClick = onPickBackground,
-                                onClear = if (settings.hasBackground) onClearBackground else null,
-                                onInfoClick = null
+                        when (activeTab) {
+                            EditorTab.LAYERS -> LayersTabContent(
+                                settings = settings,
+                                onPickBackground = onPickBackground,
+                                onClearBackground = onClearBackground,
+                                onPickCutout = onPickCutout,
+                                onClearCutout = onClearCutout,
+                                onDisplayModeSelected = onDisplayModeSelected,
+                                onInfoClick = { activeInfoTopic = it }
                             )
-                            MediaPickerTile(
-                                modifier = Modifier.weight(1f),
-                                label = "Cutout",
-                                icon = AppIcons.Layers,
-                                isActive = settings.hasCutout,
-                                onClick = onPickCutout,
-                                onClear = if (settings.hasCutout) onClearCutout else null,
-                                onInfoClick = { activeInfoTopic = InfoTopic.CUTOUT }
+                            EditorTab.STYLE -> StyleTabContent(
+                                settings = settings,
+                                typefaces = typefaces,
+                                onLayoutSelected = onLayoutSelected,
+                                onStyleSelected = onStyleSelected
                             )
-                        }
-
-                        // 2. Clock Style
-                        ControlGroup(title = "Clock Style") {
-                            SegmentedPillRow(
-                                items = ClockStyle.entries,
-                                selected = settings.style,
-                                labelFor = { it.label },
-                                onSelect = onStyleSelected
-                            )
-                        }
-
-                        // 3. Effect
-                        ControlGroup(
-                            title = "Effect",
-                            onInfoClick = { activeInfoTopic = InfoTopic.EFFECT }
-                        ) {
-                            SegmentedPillRow(
-                                items = ClockEffect.entries,
-                                selected = settings.effect,
-                                labelFor = { it.label },
-                                onSelect = onEffectSelected
-                            )
-                        }
-
-                        // 4. Sliders
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            CompactSliderRow(
-                                label = "Size",
-                                value = settings.sizeFactor,
-                                valueRange = ClockSettings.MIN_SIZE..ClockSettings.MAX_SIZE,
-                                displayValue = "${(settings.sizeFactor * 100f).roundToInt()}%",
-                                onValueChange = onSizeChanged
-                            )
-                            CompactSliderRow(
-                                label = "Position",
-                                value = settings.yPosition,
-                                valueRange = ClockSettings.MIN_Y_POSITION..ClockSettings.MAX_Y_POSITION,
-                                displayValue = "${(settings.yPosition * 100f).roundToInt()}%",
-                                onValueChange = onYPositionChanged
-                            )
-                            CompactSliderRow(
-                                label = if (settings.effect.isGlassEffect) "Glass" else "Opacity",
-                                value = settings.intensity,
-                                valueRange = ClockSettings.MIN_INTENSITY..ClockSettings.MAX_INTENSITY,
-                                displayValue = "${(settings.intensity * 100f).roundToInt()}%",
-                                onInfoClick = if (settings.effect.isGlassEffect) {
-                                    { activeInfoTopic = InfoTopic.GLASS_INTENSITY }
-                                } else {
-                                    null
+                            EditorTab.EFFECT -> EffectTabContent(
+                                settings = settings,
+                                activeColorSlot = activeColorSlot,
+                                activeColorArgb = activeColorArgb,
+                                onColorSlotSelected = { activeColorSlot = it },
+                                onEffectSelected = onEffectSelected,
+                                onPresetColorSelected = { argb ->
+                                    if (editingSecondary) {
+                                        onSecondaryColorSelected(argb)
+                                    } else {
+                                        onColorSelected(argb)
+                                    }
                                 },
-                                onValueChange = onIntensityChanged
+                                onOpenCustomColorPicker = { showColorPickerSheet = true },
+                                onIntensityChanged = onIntensityChanged,
+                                onStrokeStrengthChanged = onStrokeStrengthChanged,
+                                onShadowDepthChanged = onShadowDepthChanged,
+                                onInfoClick = { activeInfoTopic = it }
                             )
-                        }
-
-                        // 5. Color Swatches
-                        ControlGroup(title = "Color") {
-                            ColorSwatchRow(
-                                swatches = ClockColorPresets.swatches,
-                                selectedArgb = settings.colorArgb,
-                                onSelect = onColorSelected
+                            EditorTab.SHAPE -> ShapeTabContent(
+                                settings = settings,
+                                onSizeChanged = onSizeChanged,
+                                onScaleYChanged = onScaleYChanged,
+                                onScaleXChanged = onScaleXChanged,
+                                onLetterSpacingChanged = onLetterSpacingChanged,
+                                onYPositionChanged = onYPositionChanged,
+                                onXOffsetChanged = onXOffsetChanged,
+                                onTiltChanged = onTiltChanged,
+                                onResetShape = onResetShape,
+                                onInfoClick = { activeInfoTopic = it }
                             )
                         }
                     }
 
-                    // 6. Primary Apply CTA
+                    // Anchored Apply primary button
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -255,10 +269,7 @@ fun DepthClockEditorScreen(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
-                            elevation = ButtonDefaults.buttonElevation(
-                                defaultElevation = 0.dp,
-                                pressedElevation = 0.dp
-                            )
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
                         ) {
                             Text(
                                 text = "Apply",
@@ -272,6 +283,21 @@ fun DepthClockEditorScreen(
                 }
             }
         }
+    }
+
+    if (showColorPickerSheet) {
+        ColorPickerSheet(
+            title = if (editingSecondary) "Bottom Color" else "Clock Color",
+            initialColorArgb = activeColorArgb,
+            onColorChanged = { argb ->
+                if (editingSecondary) {
+                    onSecondaryColorSelected(argb)
+                } else {
+                    onColorSelected(argb)
+                }
+            },
+            onDismiss = { showColorPickerSheet = false }
+        )
     }
 
     val topic = activeInfoTopic
@@ -307,6 +333,391 @@ fun DepthClockEditorScreen(
 }
 
 @Composable
+private fun LayersTabContent(
+    settings: ClockSettings,
+    onPickBackground: () -> Unit,
+    onClearBackground: () -> Unit,
+    onPickCutout: () -> Unit,
+    onClearCutout: () -> Unit,
+    onDisplayModeSelected: (DisplayMode) -> Unit,
+    onInfoClick: (InfoTopic) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        ControlGroup(title = "Images") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MediaPickerTile(
+                    modifier = Modifier.weight(1f),
+                    label = "Background",
+                    icon = AppIcons.Photo,
+                    isActive = settings.hasBackground,
+                    onClick = onPickBackground,
+                    onClear = if (settings.hasBackground) onClearBackground else null,
+                    onInfoClick = null
+                )
+                MediaPickerTile(
+                    modifier = Modifier.weight(1f),
+                    label = "Cutout",
+                    icon = AppIcons.Layers,
+                    isActive = settings.hasCutout,
+                    onClick = onPickCutout,
+                    onClear = if (settings.hasCutout) onClearCutout else null,
+                    onInfoClick = { onInfoClick(InfoTopic.CUTOUT) }
+                )
+            }
+        }
+
+        ControlGroup(
+            title = "Display Clock On",
+            onInfoClick = { onInfoClick(InfoTopic.DISPLAY_MODE) }
+        ) {
+            SegmentedPillRow(
+                items = DisplayMode.entries,
+                selected = settings.displayMode,
+                labelFor = { it.label },
+                onSelect = onDisplayModeSelected
+            )
+        }
+    }
+}
+
+@Composable
+private fun StyleTabContent(
+    settings: ClockSettings,
+    typefaces: ClockTypefaces,
+    onLayoutSelected: (ClockLayout) -> Unit,
+    onStyleSelected: (ClockStyle) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        ControlGroup(title = "Layout") {
+            SegmentedPillRow(
+                items = ClockLayout.entries,
+                selected = settings.layout,
+                labelFor = { it.label },
+                onSelect = onLayoutSelected
+            )
+        }
+
+        ControlGroup(title = "Typeface") {
+            val rows = ClockStyle.entries.chunked(2)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rows.forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowItems.forEach { style ->
+                            val family = remember(style) { typefaces.composeFamilyForStyle(style) }
+                            TypefaceOptionTile(
+                                modifier = Modifier.weight(1f),
+                                label = style.label,
+                                fontFamily = family,
+                                isSelected = style == settings.style,
+                                onClick = { onStyleSelected(style) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EffectTabContent(
+    settings: ClockSettings,
+    activeColorSlot: ColorSlot,
+    activeColorArgb: Int,
+    onColorSlotSelected: (ColorSlot) -> Unit,
+    onEffectSelected: (ClockEffect) -> Unit,
+    onPresetColorSelected: (Int) -> Unit,
+    onOpenCustomColorPicker: () -> Unit,
+    onIntensityChanged: (Float) -> Unit,
+    onStrokeStrengthChanged: (Float) -> Unit,
+    onShadowDepthChanged: (Float) -> Unit,
+    onInfoClick: (InfoTopic) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        ControlGroup(
+            title = "Finish",
+            onInfoClick = { onInfoClick(InfoTopic.EFFECT) }
+        ) {
+            val rows = ClockEffect.entries.chunked(4)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                rows.forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowItems.forEach { effect ->
+                            val selected = effect == settings.effect
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                        }
+                                    )
+                                    .clickable(
+                                        role = Role.RadioButton,
+                                        onClick = { onEffectSelected(effect) }
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = effect.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        repeat(4 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Color",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (settings.effect.usesSecondaryColor) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        ColorSlot.entries.forEach { slot ->
+                            val selected = slot == activeColorSlot
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                    )
+                                    .clickable(onClick = { onColorSlotSelected(slot) })
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = slot.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            ColorSwatchRow(
+                swatches = ClockColorPresets.swatches,
+                selectedArgb = activeColorArgb,
+                onSelectPreset = onPresetColorSelected,
+                onOpenCustomPicker = onOpenCustomColorPicker
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            CompactSliderRow(
+                label = if (settings.effect.isGlassEffect) "Glass" else "Opacity",
+                value = settings.intensity,
+                valueRange = ClockSettings.MIN_INTENSITY..ClockSettings.MAX_INTENSITY,
+                displayValue = "${(settings.intensity * 100f).roundToInt()}%",
+                onValueChange = onIntensityChanged
+            )
+            CompactSliderRow(
+                label = settings.effect.strokeSliderLabel,
+                value = settings.strokeStrength,
+                valueRange = ClockSettings.MIN_STROKE..ClockSettings.MAX_STROKE,
+                displayValue = "${(settings.strokeStrength * 100f).roundToInt()}%",
+                onValueChange = onStrokeStrengthChanged
+            )
+            CompactSliderRow(
+                label = "Shadow",
+                value = settings.shadowDepth,
+                valueRange = ClockSettings.MIN_SHADOW..ClockSettings.MAX_SHADOW,
+                displayValue = "${(settings.shadowDepth * 100f).roundToInt()}%",
+                onValueChange = onShadowDepthChanged
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShapeTabContent(
+    settings: ClockSettings,
+    onSizeChanged: (Float) -> Unit,
+    onScaleYChanged: (Float) -> Unit,
+    onScaleXChanged: (Float) -> Unit,
+    onLetterSpacingChanged: (Float) -> Unit,
+    onYPositionChanged: (Float) -> Unit,
+    onXOffsetChanged: (Float) -> Unit,
+    onTiltChanged: (Float) -> Unit,
+    onResetShape: () -> Unit,
+    onInfoClick: (InfoTopic) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Transform",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            SubtleInfoButton(onClick = { onInfoClick(InfoTopic.SHAPE) })
+            Spacer(modifier = Modifier.weight(1f))
+            if (settings.hasCustomShape) {
+                TextButton(
+                    onClick = onResetShape,
+                    modifier = Modifier.height(28.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        CompactSliderRow(
+            label = "Size",
+            value = settings.sizeFactor,
+            valueRange = ClockSettings.MIN_SIZE..ClockSettings.MAX_SIZE,
+            displayValue = "${(settings.sizeFactor * 100f).roundToInt()}%",
+            onValueChange = onSizeChanged
+        )
+        CompactSliderRow(
+            label = "Height",
+            value = settings.scaleY,
+            valueRange = ClockSettings.MIN_SCALE_Y..ClockSettings.MAX_SCALE_Y,
+            displayValue = String.format(Locale.US, "%.2f×", settings.scaleY),
+            onValueChange = onScaleYChanged
+        )
+        CompactSliderRow(
+            label = "Width",
+            value = settings.scaleX,
+            valueRange = ClockSettings.MIN_SCALE_X..ClockSettings.MAX_SCALE_X,
+            displayValue = String.format(Locale.US, "%.2f×", settings.scaleX),
+            onValueChange = onScaleXChanged
+        )
+        CompactSliderRow(
+            label = "Spacing",
+            value = settings.letterSpacing,
+            valueRange = ClockSettings.MIN_LETTER_SPACING..ClockSettings.MAX_LETTER_SPACING,
+            displayValue = String.format(Locale.US, "%+.0f", settings.letterSpacing * 100f),
+            onValueChange = onLetterSpacingChanged
+        )
+        CompactSliderRow(
+            label = "Position Y",
+            value = settings.yPosition,
+            valueRange = ClockSettings.MIN_Y_POSITION..ClockSettings.MAX_Y_POSITION,
+            displayValue = "${(settings.yPosition * 100f).roundToInt()}%",
+            onValueChange = onYPositionChanged
+        )
+        CompactSliderRow(
+            label = "Position X",
+            value = settings.xOffset,
+            valueRange = ClockSettings.MIN_X_OFFSET..ClockSettings.MAX_X_OFFSET,
+            displayValue = String.format(Locale.US, "%+.0f%%", settings.xOffset * 100f),
+            onValueChange = onXOffsetChanged
+        )
+        CompactSliderRow(
+            label = "Tilt",
+            value = settings.tiltDegrees,
+            valueRange = ClockSettings.MIN_TILT..ClockSettings.MAX_TILT,
+            displayValue = String.format(Locale.US, "%+.0f°", settings.tiltDegrees),
+            onValueChange = onTiltChanged
+        )
+    }
+}
+
+@Composable
+private fun TypefaceOptionTile(
+    modifier: Modifier = Modifier,
+    label: String,
+    fontFamily: FontFamily,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val primaryText = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val secondaryText = if (isSelected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = modifier
+            .height(50.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = secondaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "12:34",
+            fontFamily = fontFamily,
+            fontSize = 18.sp,
+            color = primaryText,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun PhoneLivePreview(
     settings: ClockSettings,
     assets: RenderAssets,
@@ -330,7 +741,6 @@ private fun PhoneLivePreview(
             .background(Color(0xFF0A101F))
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // Read timeTickMillis so Compose redraws on each minute tick
             val calendar = Calendar.getInstance().apply {
                 timeInMillis = timeTickMillis
             }
@@ -342,7 +752,8 @@ private fun PhoneLivePreview(
                     settings = settings,
                     assets = assets,
                     is24Hour = is24Hour,
-                    calendar = calendar
+                    calendar = calendar,
+                    showClock = true
                 )
             }
         }
@@ -470,7 +881,7 @@ private fun <T> SegmentedPillRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = 34.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(pillBg)
                     .clickable(
@@ -479,7 +890,7 @@ private fun <T> SegmentedPillRow(
                         role = Role.RadioButton,
                         onClick = { onSelect(item) }
                     )
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                    .padding(horizontal = 4.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -502,7 +913,6 @@ private fun CompactSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     displayValue: String,
-    onInfoClick: (() -> Unit)? = null,
     onValueChange: (Float) -> Unit
 ) {
     Column {
@@ -515,9 +925,6 @@ private fun CompactSliderRow(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (onInfoClick != null) {
-                SubtleInfoButton(onClick = onInfoClick)
-            }
             Spacer(modifier = Modifier.weight(1f))
             Text(
                 text = displayValue,
@@ -545,8 +952,24 @@ private fun CompactSliderRow(
 private fun ColorSwatchRow(
     swatches: List<ColorSwatch>,
     selectedArgb: Int,
-    onSelect: (Int) -> Unit
+    onSelectPreset: (Int) -> Unit,
+    onOpenCustomPicker: () -> Unit
 ) {
+    val isCustomSelected = swatches.none { it.argb == selectedArgb }
+    val spectrumBrush = remember {
+        Brush.sweepGradient(
+            listOf(
+                Color(0xFFFF3B30),
+                Color(0xFFFFCC00),
+                Color(0xFF34C759),
+                Color(0xFF00C7BE),
+                Color(0xFF007AFF),
+                Color(0xFFAF52DE),
+                Color(0xFFFF3B30)
+            )
+        )
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -589,7 +1012,7 @@ private fun ColorSwatchRow(
                     )
                     .clickable(
                         role = Role.RadioButton,
-                        onClick = { onSelect(swatch.argb) }
+                        onClick = { onSelectPreset(swatch.argb) }
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -601,6 +1024,46 @@ private fun ColorSwatchRow(
                         modifier = Modifier.size(14.dp)
                     )
                 }
+            }
+        }
+
+        // Full-spectrum custom color wheel trigger (supports any 24-bit RGB color)
+        val activeColor = Color(selectedArgb)
+        val isCustomLight =
+            (0.299f * activeColor.red + 0.587f * activeColor.green + 0.114f * activeColor.blue) > 0.7f
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .border(
+                    width = if (isCustomSelected) 2.5.dp else 2.dp,
+                    brush = spectrumBrush,
+                    shape = CircleShape
+                )
+                .padding(3.5.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isCustomSelected) activeColor else MaterialTheme.colorScheme.surfaceContainerLow
+                )
+                .clickable(
+                    role = Role.Button,
+                    onClick = onOpenCustomPicker
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isCustomSelected) {
+                Icon(
+                    imageVector = AppIcons.Check,
+                    contentDescription = "Custom color",
+                    tint = if (isCustomLight) Color(0xFF111318) else Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else {
+                Text(
+                    text = "+",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.roihan.depthclock.wallpaper
 
+import android.app.KeyguardManager
 import android.app.WallpaperColors
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -41,6 +42,7 @@ class DepthClockWallpaperService : WallpaperService() {
         private lateinit var settingsRepository: SettingsRepository
         private lateinit var imageStorage: ImageStorage
         private lateinit var renderer: DepthClockRenderer
+        private var keyguardManager: KeyguardManager? = null
 
         @Volatile
         private var currentSettings: ClockSettings = ClockSettings()
@@ -70,7 +72,7 @@ class DepthClockWallpaperService : WallpaperService() {
         private var cachedWallpaperColors: WallpaperColors? = null
 
         private var assetLoadJob: Job? = null
-        private var timeReceiverRegistered: Boolean = false
+        private var receiverRegistered: Boolean = false
 
         private val preferenceListener =
             SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -78,12 +80,14 @@ class DepthClockWallpaperService : WallpaperService() {
                 scheduleAssetsAndDraw()
             }
 
-        private val timeReceiver = object : BroadcastReceiver() {
+        private val systemReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_TIME_TICK,
                     Intent.ACTION_TIME_CHANGED,
-                    Intent.ACTION_TIMEZONE_CHANGED -> {
+                    Intent.ACTION_TIMEZONE_CHANGED,
+                    Intent.ACTION_USER_PRESENT,
+                    Intent.ACTION_SCREEN_ON -> {
                         if (isEngineVisible && isSurfaceReady) {
                             drawFrame()
                         }
@@ -97,6 +101,7 @@ class DepthClockWallpaperService : WallpaperService() {
             settingsRepository = SettingsRepository(applicationContext)
             imageStorage = ImageStorage(applicationContext)
             renderer = DepthClockRenderer(ClockTypefaces(applicationContext))
+            keyguardManager = applicationContext.getSystemService(KeyguardManager::class.java)
 
             currentSettings = settingsRepository.currentSettings()
             settingsRepository.registerExternalListener(preferenceListener)
@@ -133,7 +138,7 @@ class DepthClockWallpaperService : WallpaperService() {
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             isSurfaceReady = false
-            unregisterTimeReceiver()
+            unregisterSystemReceiver()
             super.onSurfaceDestroyed(holder)
         }
 
@@ -141,11 +146,11 @@ class DepthClockWallpaperService : WallpaperService() {
             super.onVisibilityChanged(visible)
             isEngineVisible = visible
             if (visible) {
-                registerTimeReceiver()
+                registerSystemReceiver()
                 currentSettings = settingsRepository.currentSettings()
                 scheduleAssetsAndDraw()
             } else {
-                unregisterTimeReceiver()
+                unregisterSystemReceiver()
             }
         }
 
@@ -155,7 +160,7 @@ class DepthClockWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
-            unregisterTimeReceiver()
+            unregisterSystemReceiver()
             if (::settingsRepository.isInitialized) {
                 settingsRepository.unregisterExternalListener(preferenceListener)
                 settingsRepository.release()
@@ -170,7 +175,10 @@ class DepthClockWallpaperService : WallpaperService() {
 
         private fun scheduleAssetsAndDraw(forceReload: Boolean = false) {
             val target = currentSettings
-            val targetBlurRadius = DepthClockRenderer.blurRadiusForIntensity(target.intensity)
+            val targetBlurRadius = DepthClockRenderer.blurRadiusForIntensity(
+                intensity = target.intensity,
+                effect = target.effect
+            )
             val bgChanged = forceReload || cachedBgVersion != target.backgroundVersion
             val cutoutChanged = forceReload || cachedCutoutVersion != target.cutoutVersion
             val blurNeeded = target.effect.isGlassEffect && (
@@ -261,6 +269,10 @@ class DepthClockWallpaperService : WallpaperService() {
                 val surface = holder.surface
                 if (surface == null || !surface.isValid) return
 
+                val isLocked = keyguardManager?.isKeyguardLocked == true
+                // Always display the clock inside the system live-wallpaper preview chooser
+                val showClock = isPreview || currentSettings.displayMode.shouldShowClock(isLocked)
+
                 var canvas: Canvas? = null
                 try {
                     canvas = lockOptimalCanvas(holder)
@@ -272,7 +284,8 @@ class DepthClockWallpaperService : WallpaperService() {
                             settings = currentSettings,
                             assets = currentAssets,
                             is24Hour = DateFormat.is24HourFormat(applicationContext),
-                            calendar = Calendar.getInstance()
+                            calendar = Calendar.getInstance(),
+                            showClock = showClock
                         )
                     }
                 } catch (_: IllegalArgumentException) {
@@ -295,30 +308,32 @@ class DepthClockWallpaperService : WallpaperService() {
             }
         }
 
-        private fun registerTimeReceiver() {
-            if (timeReceiverRegistered) return
+        private fun registerSystemReceiver() {
+            if (receiverRegistered) return
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_TIME_TICK)
                 addAction(Intent.ACTION_TIME_CHANGED)
                 addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_ON)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 applicationContext.registerReceiver(
-                    timeReceiver,
+                    systemReceiver,
                     filter,
                     Context.RECEIVER_NOT_EXPORTED
                 )
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
-                applicationContext.registerReceiver(timeReceiver, filter)
+                applicationContext.registerReceiver(systemReceiver, filter)
             }
-            timeReceiverRegistered = true
+            receiverRegistered = true
         }
 
-        private fun unregisterTimeReceiver() {
-            if (!timeReceiverRegistered) return
-            runCatching { applicationContext.unregisterReceiver(timeReceiver) }
-            timeReceiverRegistered = false
+        private fun unregisterSystemReceiver() {
+            if (!receiverRegistered) return
+            runCatching { applicationContext.unregisterReceiver(systemReceiver) }
+            receiverRegistered = false
         }
 
         @RequiresApi(Build.VERSION_CODES.O_MR1)

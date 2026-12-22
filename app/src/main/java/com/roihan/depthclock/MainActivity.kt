@@ -57,7 +57,6 @@ class MainActivity : ComponentActivity() {
         settingsRepository = SettingsRepository(applicationContext)
         imageStorage = ImageStorage(applicationContext)
 
-        // Reconcile stored files with flags in case app data was partially cleared
         syncStoredFileFlags()
 
         setContent {
@@ -98,7 +97,6 @@ class MainActivity : ComponentActivity() {
         try {
             startActivity(directIntent)
         } catch (_: Exception) {
-            // Fallback for OEM ROMs that restrict direct component preview intents
             runCatching {
                 startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
             }.onFailure {
@@ -122,7 +120,8 @@ private fun DepthClockApp(
     val scope = rememberCoroutineScope()
     val settings by settingsRepository.settings.collectAsStateWithLifecycle()
 
-    val renderer = remember { DepthClockRenderer(ClockTypefaces(context)) }
+    val typefaces = remember { ClockTypefaces(context) }
+    val renderer = remember(typefaces) { DepthClockRenderer(typefaces) }
     var bgBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var cutoutBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var blurredBackdrop by remember { mutableStateOf<Bitmap?>(null) }
@@ -130,7 +129,6 @@ private fun DepthClockApp(
     var timeTickMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var is24Hour by remember { mutableStateOf(DateFormat.is24HourFormat(context)) }
 
-    // Keep live preview clock synced to system minute ticks, resume events & 12h/24h changes
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(context, lifecycleOwner) {
         val receiver = object : BroadcastReceiver() {
@@ -163,7 +161,6 @@ private fun DepthClockApp(
         }
     }
 
-    // Load background bitmap whenever version changes
     LaunchedEffect(settings.hasBackground, settings.backgroundVersion) {
         bgBitmap = withContext(Dispatchers.IO) {
             if (settings.hasBackground) {
@@ -174,7 +171,6 @@ private fun DepthClockApp(
         }
     }
 
-    // Load foreground cutout bitmap whenever version changes
     LaunchedEffect(settings.hasCutout, settings.cutoutVersion) {
         cutoutBitmap = withContext(Dispatchers.IO) {
             if (settings.hasCutout) {
@@ -185,11 +181,9 @@ private fun DepthClockApp(
         }
     }
 
-    // Recompute frosted backdrop blur when background or quantized blur radius changes
-    val blurRadius = DepthClockRenderer.blurRadiusForIntensity(settings.intensity)
+    val blurRadius = DepthClockRenderer.blurRadiusForIntensity(settings.intensity, settings.effect)
     LaunchedEffect(bgBitmap, blurRadius, settings.effect.isGlassEffect) {
         if (!settings.effect.isGlassEffect) return@LaunchedEffect
-        // Brief debounce keeps slider dragging silky smooth without queuing redundant blurs
         delay(35L)
         val source = bgBitmap
         blurredBackdrop = withContext(Dispatchers.Default) {
@@ -201,7 +195,6 @@ private fun DepthClockApp(
         }
     }
 
-    // Zero-permission Android Photo Picker launchers
     val pickBackgroundLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -248,6 +241,7 @@ private fun DepthClockApp(
         settings = settings,
         assets = assets,
         renderer = renderer,
+        typefaces = typefaces,
         is24Hour = is24Hour,
         timeTickMillis = timeTickMillis,
         onPickBackground = {
@@ -272,12 +266,23 @@ private fun DepthClockApp(
                 settingsRepository.markCutoutUpdated(false)
             }
         },
+        onDisplayModeSelected = settingsRepository::updateDisplayMode,
         onStyleSelected = settingsRepository::updateStyle,
+        onLayoutSelected = settingsRepository::updateLayout,
         onEffectSelected = settingsRepository::updateEffect,
         onSizeChanged = settingsRepository::updateSizeFactor,
+        onScaleYChanged = settingsRepository::updateScaleY,
+        onScaleXChanged = settingsRepository::updateScaleX,
+        onLetterSpacingChanged = settingsRepository::updateLetterSpacing,
         onYPositionChanged = settingsRepository::updateYPosition,
+        onXOffsetChanged = settingsRepository::updateXOffset,
+        onTiltChanged = settingsRepository::updateTiltDegrees,
+        onResetShape = settingsRepository::resetShape,
         onIntensityChanged = settingsRepository::updateIntensity,
+        onStrokeStrengthChanged = settingsRepository::updateStrokeStrength,
+        onShadowDepthChanged = settingsRepository::updateShadowDepth,
         onColorSelected = settingsRepository::updateColor,
+        onSecondaryColorSelected = settingsRepository::updateSecondaryColor,
         onApplyWallpaper = onApplyWallpaper
     )
 }
